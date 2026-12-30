@@ -1,0 +1,21 @@
+import { readFileSync } from "node:fs";
+import type { Context } from "whalelife";
+import { RoomError, type StorageRoomStore } from "./model.ts";
+const BASE = "/plugins/storage-room/"; const assets = new Map<string, string>();
+const asset = (n: string) => { let c = assets.get(n); if (c === undefined) { c = readFileSync(new URL(`../ui/${n}`, import.meta.url), "utf8"); assets.set(n, c); } return c; };
+function json(res: any, status: number, body: unknown) { if (res.writableEnded) return; res.statusCode = status; res.setHeader("Content-Type", "application/json; charset=utf-8"); res.setHeader("Cache-Control", "no-store"); res.end(JSON.stringify(body)); }
+function text(res: any, status: number, type: string, body: string) { if (res.writableEnded) return; res.statusCode = status; res.setHeader("Content-Type", type); res.setHeader("Cache-Control", "no-store"); res.end(body); }
+class HttpError extends Error { status: number; constructor(s: number, m: string) { super(m); this.status = s; } }
+async function body(req: any, limit: number) { const n = Number(req.headers?.["content-length"] ?? 0); if (Number.isFinite(n) && n > limit) throw new HttpError(413, "请求内容过大。"); const chunks: Buffer[] = []; let size = 0; for await (const c of req) { const b = Buffer.isBuffer(c) ? c : Buffer.from(c); size += b.length; if (size > limit) throw new HttpError(413, "请求内容过大。"); chunks.push(b); } return Buffer.concat(chunks); }
+async function readJson(req: any, limit = 64 * 1024) { const raw = (await body(req, limit)).toString("utf8").trim(); if (!raw) return {}; try { return JSON.parse(raw); } catch { throw new HttpError(400, "请求不是有效的 JSON。"); } }
+function fail(res: any, e: unknown) { if (e instanceof HttpError) return json(res, e.status, { ok: false, error: "invalid", message: e.message }); if (e instanceof RoomError) return json(res, e.code === "not_found" ? 404 : e.code === "limit" ? 413 : 400, { ok: false, error: e.code, message: e.message }); if ((e as any)?.name === "AbortError") return; json(res, 500, { ok: false, error: "internal", message: "操作失败，请稍后重试。" }); }
+export function registerWeb(ctx: Context, store: StorageRoomStore) {
+  ctx.web.page(BASE, async (_q, res) => { try { text(res, 200, "text/html; charset=utf-8", asset("index.html")); } catch { text(res, 500, "text/plain; charset=utf-8", "页面加载失败。"); } }, { title: "杂物间", navigation: true });
+  ctx.web.page(BASE + "app.js", async (_q, res) => text(res, 200, "text/javascript; charset=utf-8", asset("app.js")));
+  ctx.web.page(BASE + "app.css", async (_q, res) => text(res, 200, "text/css; charset=utf-8", asset("app.css")));
+  ctx.web.api(BASE + "api/list", async (req, res) => { try { if (req.method !== "POST") throw new HttpError(405, "请求方法不支持。"); const b = await readJson(req); json(res, 200, { ok: true, ...(await store.list({ query: b?.query, location: b?.location, category: b?.category, tag: b?.tag, status: b?.status, limit: b?.limit, offset: b?.offset })) }); } catch (e) { fail(res, e); } });
+  ctx.web.api(BASE + "api/save", async (req, res) => { try { if (req.method !== "POST") throw new HttpError(405, "请求方法不支持。"); const b = await readJson(req); if (b?.id) { const p = { ...b }; delete p.id; json(res, 200, { ok: true, item: await store.update(b.id, p) }); } else json(res, 200, { ok: true, item: await store.create(b || {}) }); } catch (e) { fail(res, e); } });
+  ctx.web.api(BASE + "api/delete", async (req, res) => { try { if (req.method !== "POST") throw new HttpError(405, "请求方法不支持。"); const b = await readJson(req, 8 * 1024); if (!b?.id) throw new HttpError(400, "缺少物品 id。"); json(res, 200, { ok: true, ...(await store.remove(b.id, b.confirm === true)) }); } catch (e) { fail(res, e); } });
+  ctx.web.api(BASE + "api/export", async (req, res) => { try { if (req.method !== "POST") throw new HttpError(405, "请求方法不支持。"); json(res, 200, { ok: true, ...(await store.exportData()) }); } catch (e) { fail(res, e); } });
+  ctx.web.api(BASE + "api/import", async (req, res) => { try { if (req.method !== "POST") throw new HttpError(405, "请求方法不支持。"); const b = await readJson(req, 32 * 1024 * 1024); json(res, 200, { ok: true, result: await store.importData(b?.data ?? b, b?.mode === "replace" ? "replace" : "merge") }); } catch (e) { fail(res, e); } });
+}

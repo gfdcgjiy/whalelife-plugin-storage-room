@@ -1,0 +1,7 @@
+id: storage-room
+name: 杂物间
+version: 0.1.0
+description: 物品台账：记录箱子抽屉里有什么、放在哪、保修到期和借给谁，支持标签与文字搜索，数据只保存在本机。
+apiVersion: "1.0.0"
+depends: [tools, web]
+repository: https://github.com/gfdcgjiy/whalelife-plugin-storage-room
